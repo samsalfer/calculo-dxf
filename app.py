@@ -17,7 +17,8 @@ with st.sidebar:
     div = st.number_input("Fondo de referencia (m)", value=0.60, step=0.01, format="%.2f")
     st.markdown(
         f"Si el fondo está entre **{fmin:.2f}** y **{fmax:.2f} m**, se factura el largo. "
-        f"Si no, **largo × fondo ÷ {div:.2f}**."
+        f"Si no, **largo × fondo ÷ {div:.2f}**. Las muescas, chaflanes y esquinas de menos de 70 cm "
+        "se cuentan con el fondo mayor de su tramo vecino. En la tabla puedes quitar o poner la regla en cada tramo."
     )
     st.divider()
     precio = st.number_input("Precio por metro lineal (€, opcional)", value=0.0, step=10.0)
@@ -81,6 +82,7 @@ for k, (archivo, p) in enumerate(piezas):
             "Tramo": f"T{n_tramo}",
             "Largo (m)": round(t.largo_mm / 1000, 3),
             "Fondo (m)": round(t.fondo_mm / 1000, 3),
+            "Aplicar regla": reglas.aplica(t.fondo_mm / 1000),
         })
     x, y = p.poligono.exterior.xy
     ax.plot(x, y, color="black", lw=1.2)
@@ -96,12 +98,14 @@ for k, (archivo, p) in enumerate(piezas):
 
 # ---------- tabla editable
 st.subheader("Tramos")
-st.caption("Puedes corregir largo y fondo, o añadir filas (por ejemplo el zócalo). Medidas en metros.")
+st.caption("Puedes corregir largo y fondo, activar o quitar la regla en un tramo, o añadir filas (por ejemplo el zócalo). Medidas en metros.")
 df = st.data_editor(pd.DataFrame(filas), num_rows="dynamic", width="stretch", key="tabla",
                     column_config={"Largo (m)": st.column_config.NumberColumn(format="%.3f"),
-                                   "Fondo (m)": st.column_config.NumberColumn(format="%.3f")})
+                                   "Fondo (m)": st.column_config.NumberColumn(format="%.3f"),
+                                   "Aplicar regla": st.column_config.CheckboxColumn(default=False)})
 df = df.dropna(subset=["Largo (m)", "Fondo (m)"]).copy()
-calc = [reglas.metros(l, f) for l, f in zip(df["Largo (m)"], df["Fondo (m)"])]
+df["Aplicar regla"] = df["Aplicar regla"].fillna(False).astype(bool)
+calc = [reglas.metros(l, f, a) for l, f, a in zip(df["Largo (m)"], df["Fondo (m)"], df["Aplicar regla"])]
 df["Cálculo"] = [c[1] for c in calc]
 df["Metros a facturar"] = [round(c[0], 2) for c in calc]
 st.dataframe(df, width="stretch", hide_index=True)

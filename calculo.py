@@ -17,10 +17,13 @@ from shapely.geometry import LineString, Polygon, box
 from shapely.ops import polygonize, unary_union
 
 # Capas que son cotas o adornos, no contorno de piedra
-CAPAS_IGNORADAS = {"acotaciones", "connector_lines", "text_labels", "drawings"}
+# (en inglés y en español, según el idioma del programa de medición)
+CAPAS_IGNORADAS = ("acot", "dimension", "connector", "conector", "text", "etiqueta", "drawing", "dibujo")
 AREA_MINIMA_PIEZA = 20_000  # mm² (0,02 m²). Lo más pequeño son marcas de canto.
 TOL_CORTE = 25  # mm: vértices a menos de esto se tratan como el mismo corte
 TOL_FONDO = 20  # mm: tramos vecinos con fondos tan parecidos se unen
+TRAMO_MINIMO = 700  # mm: muescas, chaflanes y esquinas más cortos se unen al tramo vecino
+TOL_CIERRE = 3  # mm: una línea que se queda a esto de otra se considera que la toca
 
 
 @dataclass
@@ -29,9 +32,16 @@ class Reglas:
     fondo_max: float = 0.65
     divisor: float = 0.60
 
-    def metros(self, largo_m: float, fondo_m: float) -> tuple[float, str]:
-        if self.fondo_min <= round(fondo_m, 3) <= self.fondo_max:
-            return largo_m, "largo (fondo dentro del baremo)"
+    def aplica(self, fondo_m: float) -> bool:
+        return not (self.fondo_min <= round(fondo_m, 3) <= self.fondo_max)
+
+    def metros(self, largo_m: float, fondo_m: float, aplicar: bool | None = None) -> tuple[float, str]:
+        if aplicar is None:
+            aplicar = self.aplica(fondo_m)
+        if not aplicar:
+            if not self.aplica(fondo_m):
+                return largo_m, "largo (fondo dentro del baremo)"
+            return largo_m, "largo (regla quitada a mano)"
         return largo_m * fondo_m / self.divisor, f"largo × fondo ÷ {self.divisor:.2f}"
 
 
@@ -52,29 +62,61 @@ class Pieza:
 
 # ---------------------------------------------------------------- DXF
 
+def _capa_ignorada(capa: str) -> bool:
+    capa = capa.lower()
+    return any(k in capa for k in CAPAS_IGNORADAS)
+
+
 def _segmentos(doc) -> list[LineString]:
+    from ezdxf import path as ezpath
+
     segs = []
     for e in doc.modelspace():
-        if e.dxf.layer.lower() in CAPAS_IGNORADAS:
+        if _capa_ignorada(e.dxf.layer) or e.dxftype() in ("MTEXT", "TEXT", "POINT", "DIMENSION", "INSERT", "HATCH"):
             continue
-        t = e.dxftype()
-        if t == "LINE":
-            a, b = e.dxf.start, e.dxf.end
-            pts = [(a.x, a.y), (b.x, b.y)]
-        elif t in ("LWPOLYLINE", "POLYLINE"):
-            pts = [(p[0], p[1]) for p in (e.get_points("xy") if t == "LWPOLYLINE" else e.points())]
-            if e.is_closed and pts:
-                pts.append(pts[0])
-        elif t == "CIRCLE":
-            c, r = e.dxf.center, e.dxf.radius
-            pts = [(c.x + r * math.cos(k * math.pi / 16), c.y + r * math.sin(k * math.pi / 16)) for k in range(33)]
-        else:
+        try:
+            pts = [(v.x, v.y) for v in ezpath.make_path(e).flattening(1)]
+        except Exception:
             continue
         pts = [(round(x, 1), round(y, 1)) for x, y in pts]
         for p, q in zip(pts, pts[1:]):
             if p != q:
                 segs.append(LineString([p, q]))
-    return segs
+    return _cerrar_huecos(segs)
+
+
+def _cerrar_huecos(segs: list[LineString]) -> list[LineString]:
+    """Alarga hasta el borde las líneas (cortes, cantos) que se quedan a 1-3 mm de tocarlo."""
+    from shapely.geometry import Point
+
+    extremos: dict[tuple, int] = {}
+    for sg in segs:
+        for c in (sg.coords[0], sg.coords[-1]):
+            extremos[c] = extremos.get(c, 0) + 1
+    salida = []
+    for i, sg in enumerate(segs):
+        coords = list(sg.coords)
+        for k in (0, -1):
+            c = coords[k]
+            if extremos[c] > 1:  # ya está unido a otra línea
+                continue
+            pt = Point(c)
+            mejor = None
+            for j, otro in enumerate(segs):
+                if j == i:
+                    continue
+                d = otro.distance(pt)
+                if 0 < d <= TOL_CIERRE and (mejor is None or d < mejor[0]):
+                    mejor = (d, otro)
+            if mejor:
+                # se alarga un poco más allá del borde para que lo cruce
+                otro_ext = coords[-1] if k == 0 else coords[0]
+                dx, dy = c[0] - otro_ext[0], c[1] - otro_ext[1]
+                L = math.hypot(dx, dy)
+                extra = mejor[0] + 1.0
+                coords[k] = (c[0] + dx / L * extra, c[1] + dy / L * extra)
+        salida.append(LineString(coords))
+    return salida
 
 
 def _abrir_dxf(datos: bytes):
@@ -141,7 +183,7 @@ def _agrupar(valores: list[float], tol: float) -> list[float]:
 
 
 def descomponer(poly: Polygon) -> list[Tramo]:
-    """Corta la pieza en tramos a lo largo del frente, cada uno con su fondo medio."""
+    """Corta la pieza en tramos a lo largo del frente donde cambia el fondo de verdad."""
     ang = _angulo_frente(poly)
     centro = poly.centroid
     rot = affinity.rotate(poly, -ang, origin=centro)
@@ -164,11 +206,25 @@ def descomponer(poly: Polygon) -> list[Tramo]:
                 unidas[-1] = [px0, x1, pa + a]
                 continue
         unidas.append([x0, x1, a])
+    # [x0, x1, fondo]
+    trozos = [[x0, x1, a / (x1 - x0)] for x0, x1, a in unidas]
+    # Muescas, chaflanes y esquinas: un tramo corto se une al vecino de más fondo
+    # y se cobra con ese fondo (el mayor, no la media).
+    while len(trozos) > 1:
+        cortos = [i for i, t in enumerate(trozos) if t[1] - t[0] < TRAMO_MINIMO]
+        if not cortos:
+            break
+        i = min(cortos, key=lambda k: trozos[k][1] - trozos[k][0])
+        vecinos = [j for j in (i - 1, i + 1) if 0 <= j < len(trozos)]
+        j = max(vecinos, key=lambda k: trozos[k][2])
+        lo, hi = sorted((i, j))
+        fondo = max(trozos[lo][2], trozos[hi][2])
+        trozos[lo:hi + 1] = [[trozos[lo][0], trozos[hi][1], fondo]]
     tramos = []
-    for x0, x1, a in unidas:
+    for x0, x1, fondo in trozos:
         trozo = rot.intersection(box(x0, miny - 1, x1, maxy + 1))
         trozo = affinity.rotate(trozo, ang, origin=centro)
-        tramos.append(Tramo(x1 - x0, a / (x1 - x0), trozo))
+        tramos.append(Tramo(x1 - x0, fondo, trozo))
     return tramos
 
 
