@@ -17,8 +17,7 @@ from shapely.geometry import LineString, Polygon, box
 from shapely.ops import polygonize, unary_union
 
 # Capas que son cotas o adornos, no contorno de piedra
-# (en inglés y en español, según el idioma del programa de medición)
-CAPAS_IGNORADAS = ("acot", "dimension", "connector", "conector", "text", "etiqueta", "drawing", "dibujo")
+CAPAS_IGNORADAS = {"acotaciones", "connector_lines", "text_labels", "drawings"}
 AREA_MINIMA_PIEZA = 20_000  # mm² (0,02 m²). Lo más pequeño son marcas de canto.
 TOL_CORTE = 25  # mm: vértices a menos de esto se tratan como el mismo corte
 TOL_FONDO = 20  # mm: tramos vecinos con fondos tan parecidos se unen
@@ -29,23 +28,10 @@ class Reglas:
     fondo_min: float = 0.55
     fondo_max: float = 0.65
     divisor: float = 0.60
-    # Tramos más cortos que esto (esquinas, chaflanes, salientes) se cobran por su largo,
-    # salvo que sean la pieza entera.
-    largo_min_tramo: float = 0.70
 
-    def aplica(self, largo_m: float, fondo_m: float, pieza_entera: bool) -> bool:
+    def metros(self, largo_m: float, fondo_m: float) -> tuple[float, str]:
         if self.fondo_min <= round(fondo_m, 3) <= self.fondo_max:
-            return False
-        return pieza_entera or largo_m >= self.largo_min_tramo
-
-    def metros(self, largo_m: float, fondo_m: float, aplicar: bool | None = None,
-               pieza_entera: bool = True) -> tuple[float, str]:
-        if aplicar is None:
-            aplicar = self.aplica(largo_m, fondo_m, pieza_entera)
-        if not aplicar:
-            if self.fondo_min <= round(fondo_m, 3) <= self.fondo_max:
-                return largo_m, "largo (fondo dentro del baremo)"
-            return largo_m, "largo (tramo corto o regla desactivada)"
+            return largo_m, "largo (fondo dentro del baremo)"
         return largo_m * fondo_m / self.divisor, f"largo × fondo ÷ {self.divisor:.2f}"
 
 
@@ -66,21 +52,23 @@ class Pieza:
 
 # ---------------------------------------------------------------- DXF
 
-def _capa_ignorada(capa: str) -> bool:
-    capa = capa.lower()
-    return any(k in capa for k in CAPAS_IGNORADAS)
-
-
 def _segmentos(doc) -> list[LineString]:
-    from ezdxf import path as ezpath
-
     segs = []
     for e in doc.modelspace():
-        if _capa_ignorada(e.dxf.layer) or e.dxftype() in ("MTEXT", "TEXT", "POINT", "DIMENSION", "INSERT", "HATCH"):
+        if e.dxf.layer.lower() in CAPAS_IGNORADAS:
             continue
-        try:
-            pts = [(v.x, v.y) for v in ezpath.make_path(e).flattening(1)]
-        except Exception:
+        t = e.dxftype()
+        if t == "LINE":
+            a, b = e.dxf.start, e.dxf.end
+            pts = [(a.x, a.y), (b.x, b.y)]
+        elif t in ("LWPOLYLINE", "POLYLINE"):
+            pts = [(p[0], p[1]) for p in (e.get_points("xy") if t == "LWPOLYLINE" else e.points())]
+            if e.is_closed and pts:
+                pts.append(pts[0])
+        elif t == "CIRCLE":
+            c, r = e.dxf.center, e.dxf.radius
+            pts = [(c.x + r * math.cos(k * math.pi / 16), c.y + r * math.sin(k * math.pi / 16)) for k in range(33)]
+        else:
             continue
         pts = [(round(x, 1), round(y, 1)) for x, y in pts]
         for p, q in zip(pts, pts[1:]):
