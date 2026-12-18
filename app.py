@@ -25,8 +25,17 @@ with st.sidebar:
 reglas = Reglas(fmin, fmax, div)
 
 c1, c2 = st.columns([2, 1])
-dxfs = c1.file_uploader("DXF de la medición", type=["dxf"], accept_multiple_files=True)
-pdf = c2.file_uploader("PDF de la medición (opcional)", type=["pdf"])
+# Sin filtro de tipo: en Android el selector oculta los .dxf si se filtra
+dxfs = c1.file_uploader("DXF de la medición", accept_multiple_files=True)
+pdf = c2.file_uploader("PDF de la medición (opcional)")
+if pdf and not pdf.name.lower().endswith(".pdf"):
+    st.warning(f"{pdf.name} no es un PDF, lo ignoro.")
+    pdf = None
+if dxfs:
+    otros = [f.name for f in dxfs if not f.name.lower().endswith(".dxf")]
+    if otros:
+        st.warning("No son DXF y los ignoro: " + ", ".join(otros))
+    dxfs = [f for f in dxfs if f.name.lower().endswith(".dxf")]
 
 if pdf:
     try:
