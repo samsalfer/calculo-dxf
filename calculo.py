@@ -1,0 +1,243 @@
+"""Lectura de DXF/PDF de medición y cálculo de metros lineales a facturar.
+
+Regla de la marmolería:
+  - Si el fondo de un tramo está entre 0,55 y 0,65 m, se factura su largo.
+  - Si no, se factura largo x fondo / 0,60.
+"""
+from __future__ import annotations
+
+import io
+import math
+import re
+from dataclasses import dataclass, field
+
+import ezdxf
+from shapely import affinity
+from shapely.geometry import LineString, Polygon, box
+from shapely.ops import polygonize, unary_union
+
+# Capas que son cotas o adornos, no contorno de piedra
+CAPAS_IGNORADAS = {"acotaciones", "connector_lines", "text_labels", "drawings"}
+AREA_MINIMA_PIEZA = 20_000  # mm² (0,02 m²). Lo más pequeño son marcas de canto.
+TOL_CORTE = 25  # mm: vértices a menos de esto se tratan como el mismo corte
+TOL_FONDO = 20  # mm: tramos vecinos con fondos tan parecidos se unen
+
+
+@dataclass
+class Reglas:
+    fondo_min: float = 0.55
+    fondo_max: float = 0.65
+    divisor: float = 0.60
+
+    def metros(self, largo_m: float, fondo_m: float) -> tuple[float, str]:
+        if self.fondo_min <= round(fondo_m, 3) <= self.fondo_max:
+            return largo_m, "largo (fondo dentro del baremo)"
+        return largo_m * fondo_m / self.divisor, f"largo × fondo ÷ {self.divisor:.2f}"
+
+
+@dataclass
+class Tramo:
+    largo_mm: float
+    fondo_mm: float
+    poligono: Polygon | None = None  # en coordenadas del dibujo
+
+
+@dataclass
+class Pieza:
+    nombre: str
+    poligono: Polygon
+    tramos: list[Tramo]
+    recortes: list[Polygon] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------- DXF
+
+def _segmentos(doc) -> list[LineString]:
+    segs = []
+    for e in doc.modelspace():
+        if e.dxf.layer.lower() in CAPAS_IGNORADAS:
+            continue
+        t = e.dxftype()
+        if t == "LINE":
+            a, b = e.dxf.start, e.dxf.end
+            pts = [(a.x, a.y), (b.x, b.y)]
+        elif t in ("LWPOLYLINE", "POLYLINE"):
+            pts = [(p[0], p[1]) for p in (e.get_points("xy") if t == "LWPOLYLINE" else e.points())]
+            if e.is_closed and pts:
+                pts.append(pts[0])
+        elif t == "CIRCLE":
+            c, r = e.dxf.center, e.dxf.radius
+            pts = [(c.x + r * math.cos(k * math.pi / 16), c.y + r * math.sin(k * math.pi / 16)) for k in range(33)]
+        else:
+            continue
+        pts = [(round(x, 1), round(y, 1)) for x, y in pts]
+        for p, q in zip(pts, pts[1:]):
+            if p != q:
+                segs.append(LineString([p, q]))
+    return segs
+
+
+def _abrir_dxf(datos: bytes):
+    import os
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(suffix=".dxf", delete=False) as f:
+        f.write(datos)
+        ruta = f.name
+    try:
+        return ezdxf.readfile(ruta)
+    finally:
+        os.unlink(ruta)
+
+
+def leer_dxf(datos: bytes) -> list[Pieza]:
+    doc = _abrir_dxf(datos)
+    # Caras cerradas del dibujo, rellenas (sin agujeros)
+    caras = [Polygon(p.exterior) for p in polygonize(unary_union(_segmentos(doc))) if p.area > 1]
+    caras.sort(key=lambda p: -p.area)
+    exteriores: list[Polygon] = []
+    huecos: list[list[Polygon]] = []
+    for c in caras:
+        padre = next((i for i, e in enumerate(exteriores) if e.buffer(1).contains(c)), None)
+        if padre is not None:
+            # dentro de una pieza: hueco (fregadero, placa, grifo), salvo que esté dentro de otro hueco
+            if not any(h.buffer(1).contains(c) for h in huecos[padre]):
+                huecos[padre].append(c)
+        elif c.area >= AREA_MINIMA_PIEZA:
+            exteriores.append(c)
+            huecos.append([])
+    orden = sorted(range(len(exteriores)), key=lambda i: exteriores[i].bounds[0])
+    return [
+        Pieza(f"Pieza {n}", exteriores[i], descomponer(exteriores[i]), huecos[i])
+        for n, i in enumerate(orden, 1)
+    ]
+
+
+def _angulo_frente(poly: Polygon) -> float:
+    """Ángulo del lado más largo del contorno (se toma como frente)."""
+    coords = list(poly.exterior.coords)
+    mejor, ang = 0.0, 0.0
+    for (x1, y1), (x2, y2) in zip(coords, coords[1:]):
+        L = math.hypot(x2 - x1, y2 - y1)
+        if L > mejor:
+            mejor, ang = L, math.degrees(math.atan2(y2 - y1, x2 - x1))
+    # que los tramos salgan de izquierda a derecha
+    while ang > 90:
+        ang -= 180
+    while ang <= -90:
+        ang += 180
+    return ang
+
+
+def _agrupar(valores: list[float], tol: float) -> list[float]:
+    valores = sorted(valores)
+    grupos = [[valores[0]]]
+    for v in valores[1:]:
+        if v - grupos[-1][-1] <= tol:
+            grupos[-1].append(v)
+        else:
+            grupos.append([v])
+    return [sum(g) / len(g) for g in grupos]
+
+
+def descomponer(poly: Polygon) -> list[Tramo]:
+    """Corta la pieza en tramos a lo largo del frente, cada uno con su fondo medio."""
+    ang = _angulo_frente(poly)
+    centro = poly.centroid
+    rot = affinity.rotate(poly, -ang, origin=centro)
+    minx, miny, maxx, maxy = rot.bounds
+    xs = _agrupar([x for x, _ in rot.exterior.coords], TOL_CORTE)
+    xs[0], xs[-1] = minx, maxx
+    tiras = []
+    for x0, x1 in zip(xs, xs[1:]):
+        if x1 - x0 < 1:
+            continue
+        trozo = rot.intersection(box(x0, miny - 1, x1, maxy + 1))
+        if trozo.area > 0:
+            tiras.append([x0, x1, trozo.area])
+    # unir tiras vecinas con fondo parecido
+    unidas: list[list[float]] = []
+    for x0, x1, a in tiras:
+        if unidas:
+            px0, px1, pa = unidas[-1]
+            if abs(pa / (px1 - px0) - a / (x1 - x0)) <= TOL_FONDO:
+                unidas[-1] = [px0, x1, pa + a]
+                continue
+        unidas.append([x0, x1, a])
+    tramos = []
+    for x0, x1, a in unidas:
+        trozo = rot.intersection(box(x0, miny - 1, x1, maxy + 1))
+        trozo = affinity.rotate(trozo, ang, origin=centro)
+        tramos.append(Tramo(x1 - x0, a / (x1 - x0), trozo))
+    return tramos
+
+
+def huella(p: Pieza) -> tuple:
+    """Identifica una pieza por su forma, aunque esté en otra posición del dibujo."""
+    r = p.poligono.minimum_rotated_rectangle
+    c = list(r.exterior.coords)
+    lados = sorted(math.dist(c[i], c[i + 1]) for i in range(2))
+    return (round(p.poligono.area / 10_000), round(lados[0] / 20), round(lados[1] / 20))
+
+
+def juntar_archivos(por_archivo: dict[str, list[Pieza]]) -> tuple[list[tuple[str, Pieza]], list[str]]:
+    """Junta las piezas de varios DXF sin contar dos veces la misma.
+
+    El medidor exporta un DXF con todas las piezas y otro por pieza. Si una forma
+    sale en varios archivos, se cuenta tantas veces como aparezca en el archivo
+    que más veces la tenga.
+    """
+    usadas: dict[tuple, int] = {}
+    finales: list[tuple[str, Pieza]] = []
+    avisos: list[str] = []
+    # primero los archivos con más piezas (el combinado)
+    for nombre in sorted(por_archivo, key=lambda n: -len(por_archivo[n])):
+        vistas_aqui: dict[tuple, int] = {}
+        for p in por_archivo[nombre]:
+            h = huella(p)
+            vistas_aqui[h] = vistas_aqui.get(h, 0) + 1
+            if vistas_aqui[h] > usadas.get(h, 0):
+                usadas[h] = vistas_aqui[h]
+                finales.append((nombre, p))
+            else:
+                avisos.append(f"{nombre}: {p.nombre} ({p.poligono.area / 1e6:.2f} m²) ya estaba en otro archivo, no se cuenta dos veces.")
+    return finales, avisos
+
+
+# ---------------------------------------------------------------- PDF
+
+CLAVES_TRABAJO = ["Proyecto", "Medición", "Fecha", "Tienda", "Cliente", "Direccion", "Poblacion", "Movil", "Medidor"]
+CLAVES_MATERIAL = ["COLOR", "CANTO", "PLINTOS", "ZOCALOS", "NOTAS"]
+
+
+def leer_pdf(datos: bytes) -> dict[str, str]:
+    import pdfplumber
+
+    info: dict[str, str] = {}
+    with pdfplumber.open(io.BytesIO(datos)) as pdf:
+        textos = [p.extract_text() or "" for p in pdf.pages]
+    todo = "\n".join(textos)
+    # Datos del trabajo: la última hoja ("Informacion Extra") los trae limpios, uno por línea
+    for linea in textos[-1].splitlines():
+        for k in CLAVES_TRABAJO:
+            if linea.startswith(k + " ") and not linea.startswith("Fecha de Montaje"):
+                info.setdefault(k, linea[len(k) + 1:].strip())
+    # Material, canto, zócalos y notas: bloque "Measurement" de la primera hoja
+    bloque = todo.split("Measurement", 1)[-1].split("Detailed View", 1)[0]
+    notas = []
+    en_notas = False
+    for linea in bloque.splitlines():
+        for k in CLAVES_MATERIAL:
+            m = re.search(rf"\b{k}\s+(.+)$", linea)
+            if m:
+                info.setdefault(k.capitalize(), m.group(1).strip())
+                if k == "NOTAS":
+                    en_notas = True
+                    notas.append(m.group(1).strip())
+                break
+        else:
+            if en_notas and not any(linea.startswith(c + " ") for c in CLAVES_TRABAJO):
+                notas.append(linea.strip())
+    if notas:
+        info["Notas"] = " · ".join(n for n in notas if n)
+    return info
