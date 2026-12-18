@@ -15,13 +15,16 @@ with st.sidebar:
     fmin = st.number_input("Fondo mínimo del baremo (m)", value=0.55, step=0.01, format="%.2f")
     fmax = st.number_input("Fondo máximo del baremo (m)", value=0.65, step=0.01, format="%.2f")
     div = st.number_input("Fondo de referencia (m)", value=0.60, step=0.01, format="%.2f")
+    lmin = st.number_input("Largo mínimo de tramo para aplicar la regla (m)", value=0.70, step=0.05, format="%.2f",
+                           help="Esquinas, chaflanes y salientes más cortos que esto se cobran por su largo.")
     st.markdown(
         f"Si el fondo está entre **{fmin:.2f}** y **{fmax:.2f} m**, se factura el largo. "
-        f"Si no, **largo × fondo ÷ {div:.2f}**."
+        f"Si no, **largo × fondo ÷ {div:.2f}**, salvo en tramos de menos de **{lmin:.2f} m** "
+        "que no son una pieza entera. En la tabla puedes activar o quitar la regla en cada tramo."
     )
     st.divider()
     precio = st.number_input("Precio por metro lineal (€, opcional)", value=0.0, step=10.0)
-reglas = Reglas(fmin, fmax, div)
+reglas = Reglas(fmin, fmax, div, lmin)
 
 c1, c2 = st.columns([2, 1])
 dxfs = c1.file_uploader("DXF de la medición", type=["dxf"], accept_multiple_files=True)
@@ -81,6 +84,7 @@ for k, (archivo, p) in enumerate(piezas):
             "Tramo": f"T{n_tramo}",
             "Largo (m)": round(t.largo_mm / 1000, 3),
             "Fondo (m)": round(t.fondo_mm / 1000, 3),
+            "Aplicar regla": reglas.aplica(t.largo_mm / 1000, t.fondo_mm / 1000, len(p.tramos) == 1),
         })
     x, y = p.poligono.exterior.xy
     ax.plot(x, y, color="black", lw=1.2)
@@ -96,12 +100,14 @@ for k, (archivo, p) in enumerate(piezas):
 
 # ---------- tabla editable
 st.subheader("Tramos")
-st.caption("Puedes corregir largo y fondo, o añadir filas (por ejemplo el zócalo). Medidas en metros.")
+st.caption("Puedes corregir largo y fondo, activar o quitar la regla en un tramo, o añadir filas (por ejemplo el zócalo). Medidas en metros.")
 df = st.data_editor(pd.DataFrame(filas), num_rows="dynamic", width="stretch", key="tabla",
                     column_config={"Largo (m)": st.column_config.NumberColumn(format="%.3f"),
-                                   "Fondo (m)": st.column_config.NumberColumn(format="%.3f")})
+                                   "Fondo (m)": st.column_config.NumberColumn(format="%.3f"),
+                                   "Aplicar regla": st.column_config.CheckboxColumn(default=False)})
 df = df.dropna(subset=["Largo (m)", "Fondo (m)"]).copy()
-calc = [reglas.metros(l, f) for l, f in zip(df["Largo (m)"], df["Fondo (m)"])]
+df["Aplicar regla"] = df["Aplicar regla"].fillna(False).astype(bool)
+calc = [reglas.metros(l, f, a) for l, f, a in zip(df["Largo (m)"], df["Fondo (m)"], df["Aplicar regla"])]
 df["Cálculo"] = [c[1] for c in calc]
 df["Metros a facturar"] = [round(c[0], 2) for c in calc]
 st.dataframe(df, width="stretch", hide_index=True)
