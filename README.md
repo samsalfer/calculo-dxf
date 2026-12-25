@@ -57,7 +57,7 @@ Largo y fondo van en metros. El dibujo va en milímetros y con la Y hacia abajo,
   {pieza.tramos.map((t) => (
     <g key={t.id} onClick={() => elegir(t.id)}>
       <path d={t.forma.path} fill={t.aplicar_regla ? '#F28E2B' : '#4C78A8'} fillOpacity={0.5} />
-      <text x={t.etiqueta.x} y={t.etiqueta.y} fontSize={60} textAnchor="middle">{t.largo} × {t.fondo}</text>
+      <text x={t.etiqueta.x} y={t.etiqueta.y} fontSize={40} textAnchor="middle">{t.largo} × {t.fondo}</text>
     </g>
   ))}
   {pieza.huecos.map((h, i) => <path key={i} d={h.path} fill="white" stroke="gray" strokeDasharray="20 12" strokeWidth={4} />)}
