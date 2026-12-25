@@ -49,6 +49,19 @@ En `/calculo`, `aplicar_regla` puede ser `true`, `false` o no ir. Si no va, se d
 
 Si no se encuentra ninguna pieza, `/medicion` responde 422 con el motivo en `detail`.
 
+### Clave
+Si existe la variable `API_CLAVE`, hay que mandarla en la cabecera `X-API-Key`; si no, responde 401. `/salud` no la pide. En local, sin la variable, funciona sin clave.
+
+Publicada (`Dockerfile`), la clave es obligatoria: si falta o tiene menos de 32 caracteres, la API no arranca. Tampoco enseña la documentación. La clave solo debe tenerla el servidor de la app, nunca el navegador.
+
+### Publicar en Google Cloud Run
+Está preparada, sin publicar. Hace falta una cuenta de Google Cloud con facturación y un secreto `calculo-dxf-clave` con la clave.
+
+```
+gcloud run deploy calculo-dxf --source . --region europe-southwest1 --allow-unauthenticated --max-instances 2 --memory 1Gi --update-secrets API_CLAVE=calculo-dxf-clave:latest
+```
+`--allow-unauthenticated` deja llegar las peticiones; quien no traiga la clave recibe un 401. Solo se suben `api.py`, `calculo.py` y `requirements-api.txt`, nunca `planos/`.
+
 ### Pintar las piezas
 Largo y fondo van en metros. El dibujo va en milímetros y con la Y hacia abajo, listo para SVG. Cada figura trae `path` (para `<path d>`) y `puntos` (las coordenadas).
 

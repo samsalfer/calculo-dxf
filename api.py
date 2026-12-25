@@ -2,23 +2,45 @@
 
 Usa el mismo motor que la app de Streamlit (calculo.py), así que dan lo mismo.
 Arrancar en local:  uvicorn api:app --reload   (documentación en /docs)
+
+Clave: si existe la variable API_CLAVE, hay que mandarla en la cabecera X-API-Key.
+Publicada (Dockerfile) es obligatoria: sin ella la API no arranca.
 """
 from __future__ import annotations
 
+import hmac
+import os
 from typing import Annotated
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
 
 from calculo import Pieza, Reglas, juntar_archivos, leer_dxf, leer_pdf
 
+CLAVE = os.environ.get("API_CLAVE", "").strip()
+PUBLICADA = os.environ.get("API_PUBLICADA") == "1"
+if PUBLICADA and len(CLAVE) < 32:
+    raise RuntimeError("Falta API_CLAVE, o tiene menos de 32 caracteres. Publicada no puede ir sin clave.")
+
 app = FastAPI(
     title="Medición de encimeras",
     description="Metros lineales a facturar y dibujo de las piezas a partir de los DXF de la medición.",
-    version="1.0.0",
+    version="1.1.0",
+    # publicada no enseña la documentación
+    **(dict(docs_url=None, redoc_url=None, openapi_url=None) if PUBLICADA else {}),
 )
+
+
+@app.middleware("http")
+async def pedir_clave(request: Request, seguir):
+    """Va antes de leer el cuerpo: sin clave no se procesa ningún archivo."""
+    if CLAVE and request.url.path != "/salud":
+        if not hmac.compare_digest(request.headers.get("x-api-key", "").encode(), CLAVE.encode()):
+            return JSONResponse({"detail": "Clave no válida."}, status_code=401)
+    return await seguir(request)
 
 
 # ---------------------------------------------------------------- modelos

@@ -1,3 +1,4 @@
+import importlib
 import io
 from pathlib import Path
 
@@ -5,6 +6,7 @@ import ezdxf
 import pytest
 from fastapi.testclient import TestClient
 
+import api
 from api import app
 
 cliente = TestClient(app)
@@ -72,6 +74,30 @@ def test_calculo():
     r = cliente.post("/calculo", json={"tramos": tramos}).json()
     assert [t["metros"] for t in r["tramos"]] == [2, 1.5, 1] and r["totales"]["metros"] == 4.5
     assert cliente.post("/calculo", json={"tramos": [{"largo": 0, "fondo": 1}]}).status_code == 422
+
+
+def test_clave(monkeypatch):
+    monkeypatch.setattr(api, "CLAVE", "a" * 32)
+    bueno = [("dxf", ("a.dxf", dxf(rect(0, 0, 2000, 600))))]
+    assert cliente.get("/salud").status_code == 200
+    for cabecera in ({}, {"X-API-Key": "otra"}):
+        assert cliente.post("/medicion", files=bueno, headers=cabecera).status_code == 401
+        assert cliente.post("/calculo", json={}, headers=cabecera).status_code == 401
+    assert cliente.post("/medicion", files=bueno, headers={"X-API-Key": "a" * 32}).status_code == 200
+
+
+def test_publicada_exige_clave(monkeypatch):
+    monkeypatch.setenv("API_PUBLICADA", "1")
+    monkeypatch.setenv("API_CLAVE", "corta")
+    try:
+        with pytest.raises(RuntimeError):
+            importlib.reload(api)
+        monkeypatch.setenv("API_CLAVE", "a" * 32)
+        importlib.reload(api)
+        assert TestClient(api.app).get("/docs", headers={"X-API-Key": "a" * 32}).status_code == 404
+    finally:
+        monkeypatch.undo()
+        importlib.reload(api)
 
 
 @pytest.mark.skipif(not PLANOS.exists(), reason="sin planos reales")
