@@ -1,0 +1,87 @@
+import io
+from pathlib import Path
+
+import ezdxf
+import pytest
+from fastapi.testclient import TestClient
+
+from api import app
+
+cliente = TestClient(app)
+PLANOS = Path(__file__).parent / "planos"  # planos reales, solo en local
+
+
+def dxf(*contornos) -> bytes:
+    doc = ezdxf.new()
+    for puntos in contornos:
+        doc.modelspace().add_lwpolyline(puntos, close=True)
+    salida = io.StringIO()
+    doc.write(salida)
+    return salida.getvalue().encode()
+
+
+def rect(x, y, ancho, alto):
+    return [(x, y), (x + ancho, y), (x + ancho, y + alto), (x, y + alto)]
+
+
+def medir(*archivos, **datos):
+    return cliente.post("/medicion", files=[("dxf", a) for a in archivos], data=datos)
+
+
+def test_regla_dibujo_y_hueco():
+    r = medir(("a.dxf", dxf(rect(100, 100, 2000, 600), rect(500, 200, 500, 400), rect(5000, 0, 1000, 900))))
+    assert r.status_code == 200, r.text
+    m = r.json()
+    assert m["totales"] == {"metros": 3.5, "largo_real": 3.0}  # 2,00 + 1,00 × 0,90 ÷ 0,60
+    p1, p2 = m["piezas"]
+    assert (p1["view_box"], len(p1["huecos"])) == ("0 0 2000 600", 1)
+    # Y hacia abajo: el hueco está a 100 mm del borde inferior y también del superior
+    assert sorted(map(tuple, p1["huecos"][0]["puntos"][0])) == [(400, 100), (400, 500), (900, 100), (900, 500)]
+    assert p1["contorno"]["path"].startswith("M") and p1["contorno"]["path"].endswith("Z")
+    assert [p1["tramos"][0]["aplicar_regla"], p2["tramos"][0]["aplicar_regla"]] == [False, True]
+
+
+def test_la_y_se_invierte():
+    ele = [(0, 0), (3000, 0), (3000, 600), (1000, 600), (1000, 1500), (0, 1500)]
+    p = medir(("l.dxf", dxf(ele))).json()["piezas"][0]
+    puntos = set(map(tuple, p["contorno"]["puntos"][0]))
+    assert (3000, 1500) in puntos and (3000, 0) not in puntos  # el brazo largo queda abajo
+    assert [t["id"] for t in p["tramos"]] == ["p1-t1", "p1-t2"]
+
+
+def test_repetidas_y_mismo_nombre():
+    uno, dos = dxf(rect(0, 0, 2000, 600)), dxf(rect(0, 0, 1000, 600))
+    m = medir(("a.dxf", uno), ("b.dxf", uno)).json()
+    assert m["totales"]["metros"] == 2 and len(m["avisos"]) == 1
+    assert medir(("a.dxf", uno), ("a.dxf", dos)).json()["totales"]["metros"] == 3
+
+
+def test_archivos_malos():
+    bueno = ("a.dxf", dxf(rect(0, 0, 2000, 600)))
+    m = medir(bueno, ("foto.jpg", b"x"), ("roto.dxf", b"x")).json()
+    assert m["totales"]["metros"] == 2 and len(m["avisos"]) == 2
+    assert medir(("roto.dxf", b"x")).status_code == 422
+    assert medir(bueno, fondo_min="0.7").status_code == 422
+    r = cliente.post("/medicion", files=[("dxf", bueno), ("pdf", ("p.pdf", b"x"))])
+    assert r.status_code == 200 and r.json()["trabajo"] == {} and len(r.json()["avisos"]) == 1
+
+
+def test_calculo():
+    tramos = [{"id": "a", "largo": 2, "fondo": 0.6}, {"id": "b", "largo": 1, "fondo": 0.9},
+              {"id": "c", "largo": 1, "fondo": 0.9, "aplicar_regla": False}]
+    r = cliente.post("/calculo", json={"tramos": tramos}).json()
+    assert [t["metros"] for t in r["tramos"]] == [2, 1.5, 1] and r["totales"]["metros"] == 4.5
+    assert cliente.post("/calculo", json={"tramos": [{"largo": 0, "fondo": 1}]}).status_code == 422
+
+
+@pytest.mark.skipif(not PLANOS.exists(), reason="sin planos reales")
+@pytest.mark.parametrize("patron, metros", [
+    ("CINTA SALGUERO.dxf", 6.33), ("CINTA SALGUERO_Exploded View.dxf", 6.33), ("CINTA SALGUERO*.dxf", 6.33),
+    ("MARIA JULIA.dxf", 4.67), ("MARIA JULIA_Vista Expandida.dxf", 4.67), ("MARIA JULIA*.dxf", 4.67),
+])
+def test_planos_reales(patron, metros):
+    m = medir(*[(f.name, f.read_bytes()) for f in sorted(PLANOS.glob(patron))]).json()
+    assert m["totales"]["metros"] == metros
+    # recalcular con lo que devuelve la medición da lo mismo
+    tramos = [t for p in m["piezas"] for t in p["tramos"]]
+    assert cliente.post("/calculo", json={"tramos": tramos}).json()["totales"] == m["totales"]

@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 .venv/
+
+# planos reales de clientes: solo en local, no se suben
+planos/
