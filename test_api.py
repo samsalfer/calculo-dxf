@@ -5,6 +5,8 @@ from pathlib import Path
 import ezdxf
 import pytest
 from fastapi.testclient import TestClient
+from shapely import affinity
+from shapely.geometry import Polygon
 
 import api
 from api import app
@@ -48,7 +50,26 @@ def test_la_y_se_invierte():
     p = medir(("l.dxf", dxf(ele))).json()["piezas"][0]
     puntos = set(map(tuple, p["contorno"]["puntos"][0]))
     assert (3000, 1500) in puntos and (3000, 0) not in puntos  # el brazo largo queda abajo
-    assert [t["id"] for t in p["tramos"]] == ["p1-t1", "p1-t2"]
+    assert [t["id"] for t in p["tramos"]] == ["p1-t1"]
+
+
+def test_aviso_de_ele_sin_corte():
+    ele = [(0, 0), (3000, 0), (3000, 600), (600, 600), (600, 2000), (0, 2000)]
+    assert "L sin línea de corte" in medir(("l.dxf", dxf(ele))).json()["avisos"][0]
+    # con su corte son dos piezas, cada una con su cuenta, y sin aviso
+    m = medir(("l.dxf", dxf(ele, rect(0, 600, 600, 1400)))).json()
+    assert (m["totales"]["metros"], m["avisos"]) == (4.4, [])
+
+
+def test_la_pieza_se_cobra_entera():
+    """Aunque cambie de fondo: su largo mayor por su fondo mayor, y también si está girada."""
+    pieza = Polygon([(0, 0), (2300, 0), (2300, 850), (1200, 850), (1200, 630), (0, 630)])
+    for giro in (0, 90, 30):
+        puntos = list(affinity.rotate(pieza, giro).exterior.coords[:-1])
+        m = medir(("a.dxf", dxf(puntos))).json()
+        (t,) = m["piezas"][0]["tramos"]
+        assert (t["largo"], t["fondo"], m["totales"]["metros"]) == (2.3, 0.85, 3.26)
+        assert t["forma"] == m["piezas"][0]["contorno"]  # sin línea de corte
 
 
 def test_repetidas_y_mismo_nombre():
@@ -102,12 +123,12 @@ def test_publicada_exige_clave(monkeypatch):
 
 @pytest.mark.skipif(not PLANOS.exists(), reason="sin planos reales")
 @pytest.mark.parametrize("patron, metros", [
-    ("CINTA SALGUERO.dxf", 6.33), ("CINTA SALGUERO_Exploded View.dxf", 6.33), ("CINTA SALGUERO*.dxf", 6.33),
-    ("MARIA JULIA.dxf", 4.67), ("MARIA JULIA_Vista Expandida.dxf", 4.67), ("MARIA JULIA*.dxf", 4.67),
+    ("CINTA SALGUERO.dxf", 7.85), ("CINTA SALGUERO_Exploded View.dxf", 7.85), ("CINTA SALGUERO*.dxf", 7.85),
+    ("PALOMA.dxf", 10.65), ("MARIA JULIA.dxf", 4.67), ("MARIA JULIA_Vista Expandida.dxf", 4.67), ("MARIA JULIA*.dxf", 4.67),
 ])
 def test_planos_reales(patron, metros):
     m = medir(*[(f.name, f.read_bytes()) for f in sorted(PLANOS.glob(patron))]).json()
-    assert m["totales"]["metros"] == metros
+    assert m["totales"]["metros"] == metros and not any("una L" in a for a in m["avisos"])
     # recalcular con lo que devuelve la medición da lo mismo
     tramos = [t for p in m["piezas"] for t in p["tramos"]]
     assert cliente.post("/calculo", json={"tramos": tramos}).json()["totales"] == m["totales"]

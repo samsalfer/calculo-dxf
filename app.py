@@ -17,8 +17,8 @@ with st.sidebar:
     div = st.number_input("Fondo de referencia (m)", value=0.60, step=0.01, format="%.2f")
     st.markdown(
         f"Si el fondo está entre **{fmin:.2f}** y **{fmax:.2f} m**, se factura el largo. "
-        f"Si no, **largo × fondo ÷ {div:.2f}**. Las muescas, chaflanes y esquinas de menos de 70 cm "
-        "se cuentan con el fondo mayor de su tramo vecino. En la tabla puedes quitar o poner la regla en cada tramo."
+        f"Si no, **largo × fondo ÷ {div:.2f}**. Cada pieza se cobra entera, con su largo "
+        "y su fondo mayores, porque lo que se recorta se tira. En la tabla puedes quitar o poner la regla en cada tramo."
     )
     st.divider()
     precio = st.number_input("Precio por metro lineal (€, opcional)", value=0.0, step=10.0)

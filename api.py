@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, model_validator
 from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
 
-from calculo import Pieza, Reglas, juntar_archivos, leer_dxf, leer_pdf
+from calculo import Pieza, Reglas, juntar_archivos, leer_dxf, leer_pdf, parece_ele
 
 CLAVE = os.environ.get("API_CLAVE", "").strip()
 PUBLICADA = os.environ.get("API_PUBLICADA") == "1"
@@ -28,7 +28,7 @@ if PUBLICADA and len(CLAVE) < 32:
 app = FastAPI(
     title="Medición de encimeras",
     description="Metros lineales a facturar y dibujo de las piezas a partir de los DXF de la medición.",
-    version="1.1.0",
+    version="1.2.0",
     # publicada no enseña la documentación
     **(dict(docs_url=None, redoc_url=None, openapi_url=None) if PUBLICADA else {}),
 )
@@ -214,6 +214,9 @@ def medicion(
     avisos += repetidas
     if not piezas:
         raise HTTPException(422, " ".join(["No hay ninguna pieza cerrada en los DXF.", *avisos]))
+
+    avisos += [f"Pieza {n}: parece una L sin línea de corte y se cuenta el rectángulo entero. Revísala antes de enviar el presupuesto."
+               for n, (_, p) in enumerate(piezas, 1) if parece_ele(p)]
 
     trabajo: dict[str, str] = {}
     if pdf is not None:

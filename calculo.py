@@ -1,7 +1,9 @@
 """Lectura de DXF/PDF de medición y cálculo de metros lineales a facturar.
 
 Regla de la marmolería:
-  - Si el fondo de un tramo está entre 0,55 y 0,65 m, se factura su largo.
+  - Cada pieza se cobra entera, con su largo mayor y su fondo mayor aunque tenga
+    entrantes o cambie de fondo: el material que se recorta se tira.
+  - Si ese fondo está entre 0,55 y 0,65 m, se factura su largo.
   - Si no, se factura largo x fondo / 0,60.
 """
 from __future__ import annotations
@@ -13,16 +15,13 @@ from dataclasses import dataclass, field
 
 import ezdxf
 from shapely import affinity
-from shapely.geometry import LineString, Polygon, box
+from shapely.geometry import LineString, Polygon
 from shapely.ops import polygonize, unary_union
 
 # Capas que son cotas o adornos, no contorno de piedra
 # (en inglés y en español, según el idioma del programa de medición)
 CAPAS_IGNORADAS = ("acot", "dimension", "connector", "conector", "text", "etiqueta", "drawing", "dibujo")
 AREA_MINIMA_PIEZA = 20_000  # mm² (0,02 m²). Lo más pequeño son marcas de canto.
-TOL_CORTE = 25  # mm: vértices a menos de esto se tratan como el mismo corte
-TOL_FONDO = 20  # mm: tramos vecinos con fondos tan parecidos se unen
-TRAMO_MINIMO = 700  # mm: muescas, chaflanes y esquinas más cortos se unen al tramo vecino
 TOL_CIERRE = 3  # mm: una línea que se queda a esto de otra se considera que la toca
 
 
@@ -150,7 +149,7 @@ def leer_dxf(datos: bytes) -> list[Pieza]:
             huecos.append([])
     orden = sorted(range(len(exteriores)), key=lambda i: exteriores[i].bounds[0])
     return [
-        Pieza(f"Pieza {n}", exteriores[i], descomponer(exteriores[i]), huecos[i])
+        Pieza(f"Pieza {n}", exteriores[i], [medir_entera(exteriores[i])], huecos[i])
         for n, i in enumerate(orden, 1)
     ]
 
@@ -163,7 +162,6 @@ def _angulo_frente(poly: Polygon) -> float:
         L = math.hypot(x2 - x1, y2 - y1)
         if L > mejor:
             mejor, ang = L, math.degrees(math.atan2(y2 - y1, x2 - x1))
-    # que los tramos salgan de izquierda a derecha
     while ang > 90:
         ang -= 180
     while ang <= -90:
@@ -171,61 +169,15 @@ def _angulo_frente(poly: Polygon) -> float:
     return ang
 
 
-def _agrupar(valores: list[float], tol: float) -> list[float]:
-    valores = sorted(valores)
-    grupos = [[valores[0]]]
-    for v in valores[1:]:
-        if v - grupos[-1][-1] <= tol:
-            grupos[-1].append(v)
-        else:
-            grupos.append([v])
-    return [sum(g) / len(g) for g in grupos]
+def medir_entera(poly: Polygon) -> Tramo:
+    """Largo mayor por fondo mayor de la pieza, medidos según su frente."""
+    minx, miny, maxx, maxy = affinity.rotate(poly, -_angulo_frente(poly), origin=poly.centroid).bounds
+    return Tramo(maxx - minx, maxy - miny, poly)
 
 
-def descomponer(poly: Polygon) -> list[Tramo]:
-    """Corta la pieza en tramos a lo largo del frente donde cambia el fondo de verdad."""
-    ang = _angulo_frente(poly)
-    centro = poly.centroid
-    rot = affinity.rotate(poly, -ang, origin=centro)
-    minx, miny, maxx, maxy = rot.bounds
-    xs = _agrupar([x for x, _ in rot.exterior.coords], TOL_CORTE)
-    xs[0], xs[-1] = minx, maxx
-    tiras = []
-    for x0, x1 in zip(xs, xs[1:]):
-        if x1 - x0 < 1:
-            continue
-        trozo = rot.intersection(box(x0, miny - 1, x1, maxy + 1))
-        if trozo.area > 0:
-            tiras.append([x0, x1, trozo.area])
-    # unir tiras vecinas con fondo parecido
-    unidas: list[list[float]] = []
-    for x0, x1, a in tiras:
-        if unidas:
-            px0, px1, pa = unidas[-1]
-            if abs(pa / (px1 - px0) - a / (x1 - x0)) <= TOL_FONDO:
-                unidas[-1] = [px0, x1, pa + a]
-                continue
-        unidas.append([x0, x1, a])
-    # [x0, x1, fondo]
-    trozos = [[x0, x1, a / (x1 - x0)] for x0, x1, a in unidas]
-    # Muescas, chaflanes y esquinas: un tramo corto se une al vecino de más fondo
-    # y se cobra con ese fondo (el mayor, no la media).
-    while len(trozos) > 1:
-        cortos = [i for i, t in enumerate(trozos) if t[1] - t[0] < TRAMO_MINIMO]
-        if not cortos:
-            break
-        i = min(cortos, key=lambda k: trozos[k][1] - trozos[k][0])
-        vecinos = [j for j in (i - 1, i + 1) if 0 <= j < len(trozos)]
-        j = max(vecinos, key=lambda k: trozos[k][2])
-        lo, hi = sorted((i, j))
-        fondo = max(trozos[lo][2], trozos[hi][2])
-        trozos[lo:hi + 1] = [[trozos[lo][0], trozos[hi][1], fondo]]
-    tramos = []
-    for x0, x1, fondo in trozos:
-        trozo = rot.intersection(box(x0, miny - 1, x1, maxy + 1))
-        trozo = affinity.rotate(trozo, ang, origin=centro)
-        tramos.append(Tramo(x1 - x0, fondo, trozo))
-    return tramos
+def parece_ele(p: Pieza) -> bool:
+    """Queda vacío más del 30 % del rectángulo que se cobra: suele ser una L a la que le falta la línea de corte."""
+    return p.poligono.area < 0.7 * sum(t.largo_mm * t.fondo_mm for t in p.tramos)
 
 
 def huella(p: Pieza) -> tuple:

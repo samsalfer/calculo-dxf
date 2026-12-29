@@ -2,17 +2,18 @@
 
 Sube los DXF de la medición (y opcionalmente el PDF) y calcula los metros lineales a facturar.
 
-**Regla:** cada pieza se corta en tramos según cambia el fondo.
+**Regla:** cada pieza se cobra entera, con su largo mayor y su fondo mayor. El material que se recorta se tira, así que los entrantes, las muescas y los cambios de fondo no descuentan nada ni parten la pieza.
 - Fondo entre 0,55 y 0,65 m → se factura el largo.
 - Si no → largo × fondo ÷ 0,60.
-- La regla va por pieza. Una pieza solo se parte en tramos cuando el fondo cambia de verdad en más de 70 cm de largo. Las muescas, chaflanes y esquinas más cortos se unen al tramo vecino y se cuentan con su fondo mayor.
+- Cada pieza da un solo tramo. Los huecos de fregadero, placa y grifo no se descuentan.
+- Una L suele ir en varias piezas, separadas por una línea de corte. Si llega sin ella, se cuenta el rectángulo entero y la API añade un aviso para revisarla.
 - Las líneas de canto o corte separan piezas aunque les falten 1-3 mm para tocar el borde (por ejemplo, un faldón dibujado pegado a la encimera).
 
 Los tres valores se pueden cambiar en la barra lateral.
 
 ## Archivos
 - `app.py`: la interfaz de Streamlit.
-- `calculo.py`: lectura del DXF, tramos, regla y lectura del PDF.
+- `calculo.py`: lectura del DXF, medidas de cada pieza, regla y lectura del PDF.
 - `requirements.txt`: dependencias.
 
 ## Probar en tu ordenador
