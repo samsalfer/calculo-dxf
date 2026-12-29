@@ -72,6 +72,26 @@ def test_la_pieza_se_cobra_entera():
         assert t["forma"] == m["piezas"][0]["contorno"]  # sin línea de corte
 
 
+def test_redondeo_como_en_el_papel():
+    """Medidas al centímetro, piezas a dos decimales y suma de las piezas ya redondeadas."""
+    casos = [((1.719, 0.495), (1.72, 0.5, 1.43)), ((3.1278, 1.1), (3.13, 1.1, 5.74)), ((1.002, 1.1), (1.0, 1.1, 1.83)),
+             ((1.008, 0.1), (1.01, 0.1, 0.17)), ((1.7565, 0.616), (1.76, 0.62, 1.76)),
+             ((0.9, 0.47), (0.9, 0.47, 0.71)),  # 0,705 justo: hacia arriba
+             ((2, 0.545), (2.0, 0.55, 2.0)), ((2, 0.655), (2.0, 0.66, 2.2))]  # el baremo mira el fondo ya redondeado
+    r = cliente.post("/calculo", json={"tramos": [{"largo": l, "fondo": f} for (l, f), _ in casos]}).json()
+    assert [(t["largo"], t["fondo"], t["metros"]) for t in r["tramos"]] == [esperado for _, esperado in casos]
+    assert r["totales"]["metros"] == round(sum(e[2] for _, e in casos), 2)
+
+
+def test_lado_inclinado():
+    """Se mide por los lados rectos aunque el inclinado sea el más largo, y no es una L."""
+    pieza = Polygon([(0, 0), (1002, 0), (1002, 460), (942, 460)])
+    for giro in (0, 90, 30):
+        m = medir(("a.dxf", dxf(list(affinity.rotate(pieza, giro).exterior.coords[:-1])))).json()
+        (t,) = m["piezas"][0]["tramos"]
+        assert (t["largo"], t["fondo"], t["metros"], m["avisos"]) == (1.0, 0.46, 0.77, [])
+
+
 def test_repetidas_y_mismo_nombre():
     uno, dos = dxf(rect(0, 0, 2000, 600)), dxf(rect(0, 0, 1000, 600))
     m = medir(("a.dxf", uno), ("b.dxf", uno)).json()
@@ -123,8 +143,9 @@ def test_publicada_exige_clave(monkeypatch):
 
 @pytest.mark.skipif(not PLANOS.exists(), reason="sin planos reales")
 @pytest.mark.parametrize("patron, metros", [
-    ("CINTA SALGUERO.dxf", 7.85), ("CINTA SALGUERO_Exploded View.dxf", 7.85), ("CINTA SALGUERO*.dxf", 7.85),
-    ("PALOMA.dxf", 10.65), ("MARIA JULIA.dxf", 4.67), ("MARIA JULIA_Vista Expandida.dxf", 4.67), ("MARIA JULIA*.dxf", 4.67),
+    ("CINTA SALGUERO.dxf", 7.82), ("CINTA SALGUERO_Exploded View.dxf", 7.82), ("CINTA SALGUERO*.dxf", 7.82),
+    ("PALOMA.dxf", 10.67), ("MARIA JULIA.dxf", 4.69), ("MARIA JULIA_Vista Expandida.dxf", 4.69), ("MARIA JULIA*.dxf", 4.69),
+    ("DOBLES.dxf", 13.72),  # la marmolería, 13,89: el DXF trae dos de las tres tiras de 0,10
 ])
 def test_planos_reales(patron, metros):
     m = medir(*[(f.name, f.read_bytes()) for f in sorted(PLANOS.glob(patron))]).json()
