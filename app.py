@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 
-from calculo import Reglas, juntar_archivos, leer_dxf, leer_pdf
+from calculo import Reglas, juntar_archivos, leer_dxf, leer_pdf, parece_ele
 
 st.set_page_config(page_title="Metros lineales", page_icon="📐", layout="wide")
 st.title("📐 Calculadora de metros lineales")
@@ -63,6 +63,9 @@ for f in dxfs:
 piezas, avisos = juntar_archivos(por_archivo)
 for a in avisos:
     st.info(a)
+for _, p in piezas:
+    if parece_ele(p):
+        st.warning(f"{p.nombre}: parece una L sin línea de corte y se cuenta el rectángulo entero. Revísala.")
 if not piezas:
     st.error("No he encontrado ninguna pieza cerrada en los DXF.")
     st.stop()
