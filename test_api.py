@@ -1,6 +1,5 @@
 import importlib
 import io
-from pathlib import Path
 
 import ezdxf
 import pytest
@@ -12,7 +11,6 @@ import api
 from api import app
 
 cliente = TestClient(app)
-PLANOS = Path(__file__).parent / "planos"  # planos reales, solo en local
 
 
 def dxf(*contornos) -> bytes:
@@ -139,17 +137,3 @@ def test_publicada_exige_clave(monkeypatch):
     finally:
         monkeypatch.undo()
         importlib.reload(api)
-
-
-@pytest.mark.skipif(not PLANOS.exists(), reason="sin planos reales")
-@pytest.mark.parametrize("patron, metros", [
-    ("CINTA SALGUERO.dxf", 7.82), ("CINTA SALGUERO_Exploded View.dxf", 7.82), ("CINTA SALGUERO*.dxf", 7.82),
-    ("PALOMA.dxf", 10.67), ("MARIA JULIA.dxf", 4.69), ("MARIA JULIA_Vista Expandida.dxf", 4.69), ("MARIA JULIA*.dxf", 4.69),
-    ("DOBLES.dxf", 13.72),  # la marmolería, 13,89: el DXF trae dos de las tres tiras de 0,10
-])
-def test_planos_reales(patron, metros):
-    m = medir(*[(f.name, f.read_bytes()) for f in sorted(PLANOS.glob(patron))]).json()
-    assert m["totales"]["metros"] == metros and not any("una L" in a for a in m["avisos"])
-    # recalcular con lo que devuelve la medición da lo mismo
-    tramos = [t for p in m["piezas"] for t in p["tramos"]]
-    assert cliente.post("/calculo", json={"tramos": tramos}).json()["totales"] == m["totales"]

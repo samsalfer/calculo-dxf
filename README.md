@@ -85,4 +85,4 @@ Largo y fondo van en metros. El dibujo va en milímetros y con la Y hacia abajo,
 pip install pytest httpx
 pytest
 ```
-Las pruebas con planos reales leen la carpeta `planos/`, que no se sube al repositorio porque lleva datos de clientes. Si no está, se saltan.
+Las pruebas del repositorio usan piezas inventadas. Los planos reales y sus pruebas están en `planos/`, solo en local: llevan datos de clientes y no se suben.
