@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 
-from calculo import Reglas, juntar_archivos, leer_dxf, leer_pdf, parece_ele
+from calculo import Reglas, al_centimetro, juntar_archivos, leer_dxf, leer_pdf, parece_ele
 
 st.set_page_config(page_title="Metros lineales", page_icon="📐", layout="wide")
 st.title("📐 Calculadora de metros lineales")
@@ -18,7 +18,8 @@ with st.sidebar:
     st.markdown(
         f"Si el fondo está entre **{fmin:.2f}** y **{fmax:.2f} m**, se factura el largo. "
         f"Si no, **largo × fondo ÷ {div:.2f}**. Cada pieza se cobra entera, con su largo "
-        "y su fondo mayores, porque lo que se recorta se tira. En la tabla puedes quitar o poner la regla en cada tramo."
+        "y su fondo mayores, porque lo que se recorta se tira. Las medidas se redondean al centímetro y se suman "
+        "las piezas ya redondeadas. En la tabla puedes quitar o poner la regla en cada tramo."
     )
     st.divider()
     precio = st.number_input("Precio por metro lineal (€, opcional)", value=0.0, step=10.0)
@@ -92,8 +93,8 @@ for k, (archivo, p) in enumerate(piezas):
         filas.append({
             "Pieza": f"{p.nombre} ({archivo})",
             "Tramo": f"T{n_tramo}",
-            "Largo (m)": round(t.largo_mm / 1000, 3),
-            "Fondo (m)": round(t.fondo_mm / 1000, 3),
+            "Largo (m)": al_centimetro(t.largo_mm / 1000),
+            "Fondo (m)": al_centimetro(t.fondo_mm / 1000),
             "Aplicar regla": reglas.aplica(t.fondo_mm / 1000),
         })
     x, y = p.poligono.exterior.xy
@@ -119,10 +120,10 @@ df = df.dropna(subset=["Largo (m)", "Fondo (m)"]).copy()
 df["Aplicar regla"] = df["Aplicar regla"].fillna(False).astype(bool)
 calc = [reglas.metros(l, f, a) for l, f, a in zip(df["Largo (m)"], df["Fondo (m)"], df["Aplicar regla"])]
 df["Cálculo"] = [c[1] for c in calc]
-df["Metros a facturar"] = [round(c[0], 2) for c in calc]
+df["Metros a facturar"] = [c[0] for c in calc]
 st.dataframe(df, width="stretch", hide_index=True)
 
-total = sum(c[0] for c in calc)
+total = round(sum(c[0] for c in calc), 2)
 m1, m2, m3 = st.columns(3)
 m1.metric("Metros lineales a facturar", f"{total:.2f} m")
 m2.metric("Largo real", f"{df['Largo (m)'].sum():.2f} m")

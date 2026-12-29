@@ -5,6 +5,9 @@ Regla de la marmolería:
     entrantes o cambie de fondo: el material que se recorta se tira.
   - Si ese fondo está entre 0,55 y 0,65 m, se factura su largo.
   - Si no, se factura largo x fondo / 0,60.
+  - Largo y fondo se redondean al centímetro más cercano antes de calcular (la mitad,
+    hacia arriba). Cada pieza se redondea a dos decimales y el total suma las piezas ya
+    redondeadas, como lo hace la marmolería en el papel.
 """
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ import io
 import math
 import re
 from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal
 
 import ezdxf
 from shapely import affinity
@@ -22,7 +26,18 @@ from shapely.ops import polygonize, unary_union
 # (en inglés y en español, según el idioma del programa de medición)
 CAPAS_IGNORADAS = ("acot", "dimension", "connector", "conector", "text", "etiqueta", "drawing", "dibujo")
 AREA_MINIMA_PIEZA = 20_000  # mm² (0,02 m²). Lo más pequeño son marcas de canto.
+TOL_PARALELO = 3  # grados: una pared algo torcida cuenta como recta; un lado inclinado, no
 TOL_CIERRE = 3  # mm: una línea que se queda a esto de otra se considera que la toca
+
+
+def dos_decimales(n: float | Decimal) -> float:
+    """Al más cercano, y la mitad hacia arriba. `round` no vale: 0,495 lo deja en 0,49."""
+    return float(Decimal(str(n)).quantize(Decimal("0.01"), ROUND_HALF_UP))
+
+
+def al_centimetro(metros: float) -> float:
+    """Primero al milímetro, que es lo que pone el plano, y de ahí al centímetro."""
+    return dos_decimales(round(metros, 3))
 
 
 @dataclass
@@ -32,16 +47,19 @@ class Reglas:
     divisor: float = 0.60
 
     def aplica(self, fondo_m: float) -> bool:
-        return not (self.fondo_min <= round(fondo_m, 3) <= self.fondo_max)
+        return not (self.fondo_min <= al_centimetro(fondo_m) <= self.fondo_max)
 
     def metros(self, largo_m: float, fondo_m: float, aplicar: bool | None = None) -> tuple[float, str]:
+        """Metros a facturar, ya a dos decimales. Redondea las medidas al centímetro."""
+        largo_m, fondo_m = al_centimetro(largo_m), al_centimetro(fondo_m)
         if aplicar is None:
             aplicar = self.aplica(fondo_m)
         if not aplicar:
             if not self.aplica(fondo_m):
                 return largo_m, "largo (fondo dentro del baremo)"
             return largo_m, "largo (regla quitada a mano)"
-        return largo_m * fondo_m / self.divisor, f"largo × fondo ÷ {self.divisor:.2f}"
+        exacto = Decimal(str(largo_m)) * Decimal(str(fondo_m)) / Decimal(str(self.divisor))
+        return dos_decimales(exacto), f"largo × fondo ÷ {self.divisor:.2f}"
 
 
 @dataclass
@@ -155,13 +173,20 @@ def leer_dxf(datos: bytes) -> list[Pieza]:
 
 
 def _angulo_frente(poly: Polygon) -> float:
-    """Ángulo del lado más largo del contorno (se toma como frente)."""
+    """Ángulo del frente: el lado más largo de los que van a escuadra con la pieza.
+
+    Se busca la dirección con más metros de lados paralelos o perpendiculares a ella. Así
+    un lado inclinado no hace de frente aunque sea el más largo.
+    """
     coords = list(poly.exterior.coords)
-    mejor, ang = 0.0, 0.0
-    for (x1, y1), (x2, y2) in zip(coords, coords[1:]):
-        L = math.hypot(x2 - x1, y2 - y1)
-        if L > mejor:
-            mejor, ang = L, math.degrees(math.atan2(y2 - y1, x2 - x1))
+    lados = [(math.hypot(x2 - x1, y2 - y1), math.degrees(math.atan2(y2 - y1, x2 - x1)))
+             for (x1, y1), (x2, y2) in zip(coords, coords[1:])]
+
+    def a_escuadra(ang: float) -> float:
+        # diferencia con ang, de -45 a 45 grados, sin distinguir paralelo de perpendicular
+        return round(sum(L for L, a in lados if abs((a - ang + 45) % 90 - 45) <= TOL_PARALELO))
+
+    _, ang = max(lados, key=lambda lado: (a_escuadra(lado[1]), lado[0]))
     while ang > 90:
         ang -= 180
     while ang <= -90:
@@ -177,6 +202,8 @@ def medir_entera(poly: Polygon) -> Tramo:
 
 def parece_ele(p: Pieza) -> bool:
     """Queda vacío más del 30 % del rectángulo que se cobra: suele ser una L a la que le falta la línea de corte."""
+    if p.poligono.area > 0.98 * p.poligono.convex_hull.area:  # sin entrante: un lado inclinado, no una L
+        return False
     return p.poligono.area < 0.7 * sum(t.largo_mm * t.fondo_mm for t in p.tramos)
 
 

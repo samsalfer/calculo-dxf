@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, model_validator
 from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
 
-from calculo import Pieza, Reglas, juntar_archivos, leer_dxf, leer_pdf, parece_ele
+from calculo import Pieza, Reglas, al_centimetro, juntar_archivos, leer_dxf, leer_pdf, parece_ele
 
 CLAVE = os.environ.get("API_CLAVE", "").strip()
 PUBLICADA = os.environ.get("API_PUBLICADA") == "1"
@@ -28,7 +28,7 @@ if PUBLICADA and len(CLAVE) < 32:
 app = FastAPI(
     title="Medición de encimeras",
     description="Metros lineales a facturar y dibujo de las piezas a partir de los DXF de la medición.",
-    version="1.2.0",
+    version="1.3.0",
     # publicada no enseña la documentación
     **(dict(docs_url=None, redoc_url=None, openapi_url=None) if PUBLICADA else {}),
 )
@@ -72,8 +72,8 @@ class Forma(BaseModel):
 class TramoCalculado(BaseModel):
     id: str
     pieza: str
-    largo: float = Field(description="Metros")
-    fondo: float = Field(description="Metros")
+    largo: float = Field(description="Metros, al centímetro")
+    fondo: float = Field(description="Metros, al centímetro")
     aplicar_regla: bool = Field(description="true: largo × fondo ÷ divisor. false: se factura el largo.")
     regla: str
     metros: float = Field(description="Metros lineales a facturar, a dos decimales")
@@ -134,14 +134,14 @@ def _calcular(tramos: list[TramoEntrada], datos: ReglasDatos) -> CalculoSalida:
     reglas = Reglas(datos.fondo_min, datos.fondo_max, datos.divisor)
     salida, total, largo_real = [], 0.0, 0.0
     for t in tramos:
-        largo, fondo = round(t.largo, 3), round(t.fondo, 3)
+        largo, fondo = al_centimetro(t.largo), al_centimetro(t.fondo)
         aplicar = reglas.aplica(fondo) if t.aplicar_regla is None else t.aplicar_regla
         metros, regla = reglas.metros(largo, fondo, aplicar)
         total += metros
         largo_real += largo
         salida.append(TramoCalculado(id=t.id, pieza=t.pieza, largo=largo, fondo=fondo,
-                                     aplicar_regla=aplicar, regla=regla, metros=round(metros, 2)))
-    # el total suma sin redondear cada tramo, igual que en Streamlit y en el presupuesto
+                                     aplicar_regla=aplicar, regla=regla, metros=metros))
+    # el total suma los tramos ya redondeados, igual que en Streamlit y en el presupuesto
     return CalculoSalida(totales=Totales(metros=round(total, 2), largo_real=round(largo_real, 2)), tramos=salida)
 
 
